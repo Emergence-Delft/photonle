@@ -18,6 +18,12 @@
   canvas{width:100%;display:block;touch-action:none;user-select:none}
   .part{width:44px;height:44px;cursor:grab;touch-action:none;border-radius:0}
   .part:hover{background:#111}
+  .slot{display:flex;flex-direction:column;align-items:center;gap:2px}
+  .slot .n{font-size:11px;color:var(--dim)}
+  .slot.empty{opacity:.25}
+  .slot.empty .part{cursor:default}
+  #level{position:absolute;top:14px;right:14px;background:var(--bg);color:var(--text);
+    border:1px solid var(--faint);border-radius:0;padding:4px 6px;font:inherit;font-size:13px;cursor:pointer}
   #tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center}
   .tool{background:none;border:1px solid transparent;border-radius:0;padding:6px 10px;color:var(--text);
     font:inherit;cursor:pointer;display:flex;align-items:center;gap:6px}
@@ -25,6 +31,7 @@
 </style>
 </head>
 <body>
+<select id="level" aria-label="Level"></select>
 <main>
   <canvas id="c"></canvas>
   <div id="tools"></div>
@@ -48,26 +55,56 @@ const opp = s => (s + 2) % 4;
 
 // component variants (cycled by clicking)
 const WG = [[2, 0], [3, 1], [2, 3], [3, 0], [0, 1], [1, 2]];          // ─ │ ┘ └ ┌ ┐
-const CP = [[[2, 3], [1, 0]], [[2, 1], [3, 0]]];                      // two kissing bends
-// ring: a plain circle. off-resonance light goes straight through,
-// the resonant colour turns 90° (variant 0 = right turn, 1 = left turn)
-const RING_TURNS = 2;
+const CP = [[[2, 3], [1, 0]], [[2, 1], [3, 0]]];                      // beam splitter: mirror / and \ (side pairs it reflects between)
+// ring: three connections. Light enters at either end of the bus; colours off
+// resonance go straight through, the ring's own colour leaves by the drop side.
+// Light arriving at the drop side or the unconnected side is lost.
+const RING = [{ bus: [2, 0], drop: 3 }, { bus: [3, 1], drop: 0 },
+              { bus: [2, 0], drop: 1 }, { bus: [3, 1], drop: 2 }];   // tap rotates through these
 
 // ---------------------------------------------------------------------------
 // geometry (unit cell coords)
 // ---------------------------------------------------------------------------
-// boxy geometry: straight, or one sharp 90° corner at the cell centre
+// waveguide geometry: straight, or a 90° bend with a slightly rounded corner
+const BEND_R = .2;                                     // corner radius, in cells
 function guidePts(a, b) {
-  return opp(a) === b ? [MID[a], MID[b]] : [MID[a], [.5, .5], MID[b]];
+  if (opp(a) === b) return [MID[a], MID[b]];
+  const A = [.5 + DX[a] * BEND_R, .5 + DY[a] * BEND_R], B = [.5 + DX[b] * BEND_R, .5 + DY[b] * BEND_R];
+  const pts = [MID[a]];
+  for (let i = 0; i <= 8; i++) {                        // quarter-round from A to B around the corner
+    const t = i / 8, u = 1 - t;
+    pts.push([u * u * A[0] + 2 * u * t * .5 + t * t * B[0], u * u * A[1] + 2 * u * t * .5 + t * t * B[1]]);
+  }
+  pts.push(MID[b]);
+  return pts;
 }
-// coupler bend: corner cut at 45°, so the two guides run side by side
-// along parallel diagonals (the coupling region)
-const CUT = .2;
-function cpPts(a, b) {
-  const near = s => [.5 + DX[s] * CUT, .5 + DY[s] * CUT];
-  return [MID[a], near(a), near(b), MID[b]];
-}
+// coupler, drawn as a beam splitter: a waveguide cross with a half-mirror on
+// the diagonal. Half the light goes straight, half reflects off the mirror.
+const MIRROR = .2;                                       // half-length of the mirror
+const mirrorPts = v => v === 0 ? [[.5 - MIRROR, .5 + MIRROR], [.5 + MIRROR, .5 - MIRROR]]   // /
+                               : [[.5 - MIRROR, .5 - MIRROR], [.5 + MIRROR, .5 + MIRROR]];  // \
+const lerp = (p, q, t) => [p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t];
 const half = (p, q) => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2];
+
+// Mach-Zehnder (inline, like the classic diagram): input waveguide, split into
+// two arms with 45° corners, a sensing window on the upper arm, recombine into
+// one output. It's a dimmer: the heater on the sensing arm sets how much of
+// the light gets through (every colour equally). Tap to change the setting;
+// the window shows it as a fill level. It turns itself to fit its neighbours.
+const MZ_LEVELS = [1, .5, .25];
+const MZ_PORTS = [[2, 0], [3, 1]];                     // variant 0 horizontal, 1 vertical
+const MZ_J = .16, MZ_K = .3, MZ_Y = .22;               // junction, corner, arm offset
+const MZ_WIN = [.36, .64, .1];                         // sensing window x0, x1, half-height
+// canonical horizontal shape, left to right
+const MZ_ARM = sgn => [[MZ_J, .5], [MZ_K, .5 + sgn * MZ_Y], [1 - MZ_K, .5 + sgn * MZ_Y], [1 - MZ_J, .5]];
+function mzShape(v, from) {
+  const map = q => v === 1 ? [q[1], q[0]] : q;          // vertical = mirror over the diagonal
+  const flip = from === 0 || from === 1;               // entering from E or S: run it backwards
+  const f = pts => { const m = pts.map(map); return flip ? m.reverse() : m; };
+  const lead = f([[0, .5], [MZ_J, .5]]), tail = f([[1 - MZ_J, .5], [1, .5]]);
+  return { lead: flip ? tail : lead, up: f(MZ_ARM(-1)), lo: f(MZ_ARM(1)), tail: flip ? lead : tail,
+           win: [[MZ_WIN[0], .5 - MZ_Y - MZ_WIN[2]], [MZ_WIN[1], .5 - MZ_Y + MZ_WIN[2]]].map(map) };
+}
 const RING_R = .26;
 const rim = s => [.5 + DX[s] * RING_R, .5 + DY[s] * RING_R];
 
@@ -83,22 +120,27 @@ function behave(c, e, p) {
   if (c.t === 'c') {
     const gs = CP[c.v], g = gs.find(g => g.includes(e)); if (!g) return [];
     const own = g[0] === e ? g[1] : g[0];
-    const other = gs.find(x => x !== g), cs = opp(e);
-    const hp = p.map(x => x / 2);
-    const ownPts = cpPts(e, own);
-    const o = cpPts(other[0] === cs ? other[1] : other[0], cs);
-    return [{ s: own, p: hp, pts: ownPts },
-            { s: cs, p: hp, pts: [ownPts[0], ownPts[1], half(ownPts[1], ownPts[2]), half(o[1], o[2]), o[2], o[3]] }];
+    const cs = opp(e), hp = p.map(x => x / 2);
+    return [{ s: -1, p, pts: [MID[e], [.5, .5]] },              // incoming, full strength
+            { s: own, p: hp, pts: [[.5, .5], MID[own]] },        // reflected half
+            { s: cs, p: hp, pts: [[.5, .5], MID[cs]] }];         // transmitted half
+  }
+  if (c.t === 'm') {
+    if (!MZ_PORTS[c.v].includes(e)) return [];           // only along the axis it's drawn on
+    const M = mzShape(c.v, e), t = p.map(x => x * MZ_LEVELS[c.l || 0]);
+    // the arms show the light the MZI lets through at its setting
+    const out = [{ s: -1, p, pts: M.lead }, { s: -1, p: t, pts: M.up }, { s: -1, p: t, pts: M.lo }];
+    if (t.some(x => x > 0)) out.push({ s: opp(e), p: t, pts: M.tail });
+    return out;
   }
   if (c.t === 'r') {
-    const k = c.k, d = opp(e);
+    const R = RING[c.v], k = c.k;
+    if (!R.bus.includes(e)) return [];                           // drop side / unconnected side
+    const d = opp(e);
     const out = [{ s: -1, p, pts: [MID[e], rim(e)] }];          // incoming light, drawn only
     const pass = p.map((x, i) => i === k ? 0 : x);
     if (pass.some(x => x > 0)) out.push({ s: d, p: pass, pts: [rim(d), MID[d]] });
-    if (p[k] > 0) {
-      const t = c.v === 0 ? (d + 1) % 4 : (d + 3) % 4;
-      out.push({ s: t, p: p.map((x, i) => i === k ? x : 0), pts: [rim(t), MID[t]], ring: true });
-    }
+    if (p[k] > 0) out.push({ s: R.drop, p: p.map((x, i) => i === k ? x : 0), pts: [rim(R.drop), MID[R.drop]], ring: true });
     return out;
   }
   return [];
@@ -106,7 +148,8 @@ function behave(c, e, p) {
 
 function trace(G) {
   const lit = [], det = DETS.map(() => [0, 0, 0]);
-  const q = [{ x: 0, y: LASER_ROW, d: 0, p: [1, 1, 1] }];
+  const arrivals = [];          // { i: target, path: indices into lit } — which stretches fed which target
+  const q = [{ x: 0, y: LASER_ROW, d: 0, p: [1, 1, 1], path: [] }];
   let steps = 0;
   while (q.length && steps++ < 5000) {
     const b = q.shift();
@@ -114,40 +157,84 @@ function trace(G) {
     if (b.x < 0 || b.y < 0 || b.x >= COLS || b.y >= ROWS) {
       if (b.x === COLS && b.d === 0) {
         const i = DETS.findIndex(D => D.row === b.y);
-        if (i >= 0) b.p.forEach((v, k) => det[i][k] += v);
+        if (i >= 0) { b.p.forEach((v, k) => det[i][k] += v); arrivals.push({ i, path: b.path }); }
       }
       continue;
     }
-    const c = G[b.y][b.x]; if (!c) continue;
-    for (const o of behave(c, opp(b.d), b.p)) {
-      lit.push({ x: b.x, y: b.y, pts: o.pts, p: o.p, ring: o.ring ? c : null });
-      if (o.s >= 0) q.push({ x: b.x + DX[o.s], y: b.y + DY[o.s], d: o.s, p: o.p });
-    }
+    if (!G[b.y][b.x]) continue;
+    const c = oriented(G, b.x, b.y);
+    const outs = behave(c, opp(b.d), b.p), here = [];
+    outs.forEach(o => { here.push(lit.length); lit.push({ x: b.x, y: b.y, pts: o.pts, p: o.p, ring: o.ring ? c : null }); });
+    // a beam leaving the cell has passed the cell's shared stretches (s = -1) and its own exit
+    const shared = here.filter((_, j) => outs[j].s < 0);
+    outs.forEach((o, j) => {
+      if (o.s >= 0) q.push({ x: b.x + DX[o.s], y: b.y + DY[o.s], d: o.s, p: o.p, path: b.path.concat(shared, here[j]) });
+    });
   }
-  return { lit, det };
+  return { lit, det, arrivals };
 }
 
 // ---------------------------------------------------------------------------
-// daily puzzle: which rows the three circles sit on, and their colour order
-// ---------------------------------------------------------------------------
-function mulberry32(a) {
-  return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a);
-    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
-}
+// daily puzzle
 const now = new Date();
 const DAY = Math.floor((Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - Date.UTC(2026, 10, 1)) / 864e5) + 1;
-const rng = mulberry32((Math.imul(DAY, 0x9E3779B1) ^ 0x5bd1e995) >>> 0);
-const rows = [...Array(ROWS).keys()];
-for (let i = rows.length - 1; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [rows[i], rows[j]] = [rows[j], rows[i]]; }
-const order = [0, 1, 2];
-for (let i = 2; i > 0; i--) { const j = Math.floor(rng() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
-const DETS = rows.slice(0, 3).sort((a, b) => a - b).map((row, i) => ({ row, k: order[i] }));
+// Hand-made puzzles, one per day in rotation. Each has:
+//   targets: circle row -> wanted brightness of [blue, yellow, pink]
+//            (1 = the laser's full brightness; couplers halve, MZIs dim)
+//   parts:   today's parts (w waveguide, c coupler, m MZI, r0/r1/r2 rings;
+//            0 blue, 1 yellow, 2 pink)
+// Every puzzle has been checked to be solvable with exactly these parts
+// (plus two spare waveguides).
+const PUZZLES = [
+  { targets: { 1: [0, 0, 1], 2: [.5, 0, 0], 4: [0, 1, 0] },          parts: { w: 14, m: 1, r1: 1, r2: 1 } },
+  { targets: { 0: [.5, .5, .5], 2: [0, .25, .25], 4: [.25, 0, 0] },  parts: { w: 14, c: 1, m: 1, r0: 1 } },
+  { targets: { 1: [.25, 0, 0], 2: [0, .25, .25], 3: [0, .5, 0] },    parts: { w: 11, c: 1, m: 2, r0: 1, r1: 1 } },
+  { targets: { 0: [.25, .25, 0], 2: [.25, 0, .25], 4: [0, .5, 0] },  parts: { w: 13, c: 1, m: 2, r1: 1, r2: 1 } },
+  { targets: { 1: [.25, 0, 0], 2: [0, .25, .25], 4: [.25, .25, .25] }, parts: { w: 12, c: 1, m: 1, r0: 1 } },
+  // couplers essential: blue is wanted in all three circles, so the light has to
+  // be copied twice, and with no MZI the ½ / ¼ brightness can only come from couplers
+  { targets: { 0: [.5, 0, .5], 2: [.25, .25, 0], 4: [.25, .25, .25] }, parts: { w: 14, c: 2, r1: 1, r2: 1 } },
+  // merging essential: ¼ blue + ½ yellow is an uneven mix, which no single branch of
+  // white light can give (couplers and MZIs dim every colour equally). Blue has to be
+  // separated, dimmed, and brought back into yellow's waveguide with a coupler.
+  { targets: { 2: [.25, .5, 0], 3: [.25, .5, 0], 4: [0, 0, 1] }, parts: { w: 14, c: 1, m: 1, r0: 1, r2: 1 } },
+];
+// ?level=N in the URL plays puzzle N (1-based) instead of today's, for testing
+const LEVEL = parseInt(new URLSearchParams(location.search).get('level'), 10);
+const PIDX = LEVEL >= 1 && LEVEL <= PUZZLES.length ? LEVEL - 1 : ((DAY - 1) % PUZZLES.length + PUZZLES.length) % PUZZLES.length;
+const PUZZLE = PUZZLES[PIDX];
+
+// level picker (top right): "today" or a specific level, via ?level=N
+(() => {
+  const sel = document.getElementById('level');
+  sel.innerHTML = `<option value="">today</option>` +
+    PUZZLES.map((_, i) => `<option value="${i + 1}">level ${i + 1}</option>`).join('');
+  sel.value = LEVEL >= 1 && LEVEL <= PUZZLES.length ? String(LEVEL) : '';
+  sel.onchange = () => {
+    const u = new URL(location.href);
+    if (sel.value) u.searchParams.set('level', sel.value); else u.searchParams.delete('level');
+    location.href = u.toString();
+  };
+})();
+const DETS = Object.entries(PUZZLE.targets).map(([row, w]) => ({ row: +row, w }));
+// hit: every colour arrives at exactly the wanted brightness, nothing else
+const hit = (p, w) => p.every((v, k) => Math.abs(v - w[k]) <= 0.02);
+const level = w => Math.max(...w);                    // a target's brightness
+// what to tell the player about the light reaching a target
+function verdict(p, w) {
+  const got = Math.max(...p), L = level(w);
+  if (got < 0.004) return '';                                     // no light yet
+  if (hit(p, w)) return 'perfect!';
+  const mixOk = p.every((v, k) => Math.abs(v / got - w[k] / L) <= 0.05);
+  if (!mixOk) return 'wrong colour';
+  return got > L ? 'too much!!!' : 'not enough';
+}
 
 // ---------------------------------------------------------------------------
 // state
 // ---------------------------------------------------------------------------
 let grid = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
-const KEY = 'photonle3:' + DAY;
+const KEY = 'photonle8:' + DAY + ':' + PIDX;
 try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.length === ROWS) grid = s; } catch (e) {}
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(grid)); } catch (e) {} };
 
@@ -184,7 +271,9 @@ const RGB = PAL.col.map(h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16))
 function mix(p) {
   const peak = Math.max(...p), dim = 0.4 + 0.6 * Math.min(1, peak);  // half power = dimmer
   let c;
+  const on = [0, 1, 2].filter(k => p[k] > 0.004);
   if (p.every(v => Math.abs(v - p[0]) < 1e-6)) c = [255, 255, 255];
+  else if (on.length === 1) c = RGB[on[0]];                         // exact brand colour
   else {
     c = [0, 1, 2].map(ch => p.reduce((a, v, k) => a + v * RGB[k][ch], 0));
     const m = Math.max(...c) || 1; c = c.map(v => v / m * 255);
@@ -192,20 +281,58 @@ function mix(p) {
   return `rgb(${c.map(v => Math.round(v * dim)).join(',')})`;
 }
 const WG_W = () => Math.max(3, S * .075);     // waveguide width
-function strands(pts, p) {
+function strands(pts, p, glow) {
   const peak = Math.max(...p);
   if (peak <= 0.004) return;
+  if (glow) { ctx.save(); ctx.shadowColor = mix(p); ctx.shadowBlur = S * .3; }
   poly(pts, mix(p), WG_W());
+  if (glow) ctx.restore();
 }
 
+// the coupler's half-mirror, drawn over waveguides and light
+function drawMirror(g, ox, oy, size, c) {
+  poly(mirrorPts(c.v).map(u => [ox + u[0] * size, oy + u[1] * size]), PAL.light, Math.max(2, size * .045), g);
+}
+// the MZI's sensing window: an outline, filled to the MZI's setting
+function drawWindow(g, ox, oy, size, c) {
+  const [p0, p1] = mzShape(c.v, MZ_PORTS[c.v][0]).win.map(u => [ox + u[0] * size, oy + u[1] * size]);
+  const x = Math.min(p0[0], p1[0]), y = Math.min(p0[1], p1[1]), w = Math.abs(p1[0] - p0[0]), h = Math.abs(p1[1] - p0[1]);
+  const f = MZ_LEVELS[c.l || 0];
+  g.fillStyle = PAL.bg; g.fillRect(x, y, w, h);
+  g.fillStyle = PAL.light;
+  if (c.v === 0) g.fillRect(x, y, w * f, h); else g.fillRect(x, y + h * (1 - f), w, h * f);
+  g.strokeStyle = PAL.light; g.lineWidth = Math.max(1, size * .015); g.strokeRect(x, y, w, h);
+}
+// an MZI lies along whichever axis its neighbours connect on
+// which sides a part connects on
+const PORTS = c => c.t === 'w' ? WG[c.v] : c.t === 'r' ? [...RING[c.v].bus, RING[c.v].drop]
+                 : c.t === 'm' ? [0, 1, 2, 3] : [0, 1, 2, 3];
+// an MZI lies along the axis with more connections (horizontal on a tie)
+function mzAxis(G, x, y) {
+  const n = (dx, dy, side) => { const c = G[y + dy] && G[y + dy][x + dx]; return c && c.t !== 'm' && PORTS(c).includes(side) ? 1 : 0; };
+  const h = n(-1, 0, 0) + n(1, 0, 2) + (x === 0 && y === LASER_ROW ? 1 : 0) + (x === COLS - 1 && DETS.some(D => D.row === y) ? 1 : 0);
+  const v = n(0, -1, 1) + n(0, 1, 3);
+  return v > h ? 1 : 0;
+}
+const oriented = (G, x, y) => G[y][x].t === 'm' ? { ...G[y][x], v: mzAxis(G, x, y) } : G[y][x];
 // draw one component with its cell's top-left at (ox, oy), on any 2D context
 function drawPiece(g, ox, oy, size, c, color = PAL.ink) {
   const lw = WG_W();
   const at = u => [ox + u[0] * size, oy + u[1] * size];
   const guide = (a, b) => poly(guidePts(a, b).map(at), color, lw, g);
   if (c.t === 'w') guide(...WG[c.v]);
-  else if (c.t === 'c') CP[c.v].forEach(([a, b]) => poly(cpPts(a, b).map(at), color, lw, g));
+  else if (c.t === 'c') {
+    poly([MID[2], MID[0]].map(at), color, lw, g); poly([MID[3], MID[1]].map(at), color, lw, g);
+    drawMirror(g, ox, oy, size, c);
+  }
+  else if (c.t === 'm') {
+    const M = mzShape(c.v, MZ_PORTS[c.v][0]);
+    [M.lead, M.up, M.lo, M.tail].forEach(pts => poly(pts.map(at), color, lw, g));
+    drawWindow(g, ox, oy, size, c);
+  }
   else if (c.t === 'r') {
+    const R = RING[c.v];
+    [...R.bus, R.drop].forEach(sd => poly([rim(sd), MID[sd]].map(at), color, lw, g));   // its three connections
     g.strokeStyle = PAL.col[c.k]; g.lineWidth = lw;
     g.beginPath(); g.arc(ox + .5 * size, oy + .5 * size, RING_R * size, 0, Math.PI * 2); g.stroke();
   }
@@ -214,8 +341,13 @@ const drawCell = (x, y, c) => { const [ox, oy] = P(x, y, [0, 0]); drawPiece(ctx,
 
 function draw() {
   layout();
+  if (typeof updateCounts === 'function' && document.querySelector('#tools .slot')) updateCounts();
   const G = viewGrid();
-  const { lit, det } = trace(G);
+  const { lit, det, arrivals } = trace(G);
+  // stretches of light that feed a solved target glow
+  const solved = DETS.map((D, i) => hit(det[i], D.w));
+  const glowing = new Set();
+  arrivals.forEach(a => { if (solved[a.i]) a.path.forEach(n => glowing.add(n)); });
   ctx.clearRect(0, 0, cv.width, cv.height);
 
   // grid dots
@@ -226,22 +358,41 @@ function draw() {
     const d = Math.max(2, S * .05); ctx.fillRect(px - d / 2, py - d / 2, d, d);
   }
   // components
-  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) if (G[y][x]) drawCell(x, y, G[y][x]);
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) if (G[y][x]) drawCell(x, y, oriented(G, x, y));
 
   // laser + its lead
   const [lx, ly] = P(-1, LASER_ROW, [.5, .5]);
-  strands([[lx, ly], P(0, LASER_ROW, [0, .5])], [1, 1, 1]);
+  strands([[lx, ly], P(0, LASER_ROW, [0, .5])], [1, 1, 1], solved.some(Boolean));
   ctx.fillStyle = PAL.light;
   const ls = S * .34; ctx.fillRect(lx - ls / 2 - S * .1, ly - ls / 2, ls, ls);
 
   // light
-  for (const L of lit) {
-    strands(L.pts.map(u => u && P(L.x, L.y, u)), L.p);
+  // beams sharing a stretch of waveguide are added up, so merged light shows its real mix
+  const merged = new Map();
+  lit.forEach((L, n) => {
+    const a = JSON.stringify(L.pts), b = JSON.stringify([...L.pts].reverse());
+    const key = L.x + ',' + L.y + ':' + (a < b ? a : b) + (L.ring ? 'r' : '');
+    const m = merged.get(key), glow = glowing.has(n);
+    if (m) { m.p = m.p.map((v, k) => v + L.p[k]); m.glow = m.glow || glow; }
+    else merged.set(key, { ...L, p: [...L.p], glow });
+  });
+  for (const L of merged.values()) {
+    strands(L.pts.map(u => u && P(L.x, L.y, u)), L.p, L.glow);
     if (L.ring) {
       const [cx, cy] = P(L.x, L.y, [.5, .5]);
+      ctx.save();
+      if (L.glow) { ctx.shadowColor = PAL.col[L.ring.k]; ctx.shadowBlur = S * .3; }
       ctx.strokeStyle = PAL.col[L.ring.k]; ctx.lineWidth = WG_W();
       ctx.beginPath(); ctx.arc(cx, cy, RING_R * S, 0, Math.PI * 2); ctx.stroke();
+      ctx.restore();
     }
+  }
+  // MZI windows and coupler mirrors stay visible on top of the light
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) {
+    const c = G[y][x]; if (!c) continue;
+    const [ox, oy] = P(x, y, [0, 0]);
+    if (c.t === 'm') drawWindow(ctx, ox, oy, S, oriented(G, x, y));
+    if (c.t === 'c') drawMirror(ctx, ox, oy, S, c);
   }
 
   // detectors
@@ -249,14 +400,40 @@ function draw() {
     const p = det[i];
     const [ex, ey] = P(COLS, D.row, [0, .5]);
     const [dx, dy] = P(COLS, D.row, [.85, .5]);
-    const r = S * .27;
+    const L = level(D.w), col = mix(D.w.map(v => v / L));   // wanted colour at full strength
+    const r = S * .3 * Math.sqrt(L);                        // circle area = required brightness
     poly([[ex, ey], [dx - r, dy]], PAL.faint, WG_W());
-    if (p.some(v => v > 0.004)) strands([[ex, ey], [dx - r, dy]], p);
-    const ok = p[D.k] > 0.05 && p.every((v, k) => k === D.k || v < 0.004);
-    ctx.lineWidth = WG_W(); ctx.strokeStyle = PAL.col[D.k];
-    ctx.beginPath(); ctx.arc(dx, dy, r, 0, Math.PI * 2);
-    if (ok) { ctx.fillStyle = PAL.col[D.k]; ctx.fill(); }
-    ctx.stroke();
+    if (p.some(v => v > 0.004)) strands([[ex, ey], [dx - r, dy]], p, solved[i]);
+    const ok = solved[i];
+    if (ok) {                                               // just right: a soft glow
+      ctx.save();
+      ctx.shadowColor = col; ctx.shadowBlur = S * .45; ctx.fillStyle = col;
+      ctx.beginPath(); ctx.arc(dx, dy, r, 0, Math.PI * 2); ctx.fill(); ctx.fill();
+      ctx.restore();
+    }
+    // live gauge: fills from the bottom with the light arriving, relative to what's needed
+    const got = Math.max(...p), f = Math.min(1, got / L);
+    if (got > 0.004) {
+      ctx.save();
+      ctx.beginPath(); ctx.arc(dx, dy, r, 0, Math.PI * 2); ctx.clip();
+      ctx.fillStyle = ok ? col : mix(p.map(v => v / got));  // arriving colour, at full strength
+      ctx.fillRect(dx - r, dy + r - 2 * r * f, 2 * r, 2 * r * f);
+      ctx.restore();
+    }
+    if (got > L * 1.02) {                                   // too much light: an outer ring
+      ctx.lineWidth = Math.max(1.5, S * .025); ctx.strokeStyle = mix(p.map(v => v / got));
+      ctx.beginPath(); ctx.arc(dx, dy, r + S * .08, 0, Math.PI * 2); ctx.stroke();
+    }
+    ctx.lineWidth = WG_W(); ctx.strokeStyle = col;
+    ctx.beginPath(); ctx.arc(dx, dy, r, 0, Math.PI * 2); ctx.stroke();
+    // a short verdict under the circle
+    const msg = verdict(p, D.w);
+    if (msg) {
+      ctx.font = `${Math.max(10, Math.round(S * .15))}px "Helvetica Neue", Helvetica, Arial, sans-serif`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+      ctx.fillStyle = ok ? col : PAL.dim;
+      ctx.fillText(msg, dx, dy + r + S * .13);
+    }
   });
 }
 
@@ -265,19 +442,31 @@ function draw() {
 // ---------------------------------------------------------------------------
 
 // ---- toolbox: drag a part out of it onto the board ----
-const TOOLS = [{ t: 'w', v: 0 }, { t: 'c', v: 0 }, { t: 'r', v: 0, k: 0 }, { t: 'r', v: 0, k: 1 }, { t: 'r', v: 0, k: 2 }];
+const ALL_TOOLS = [{ t: 'w', v: 0 }, { t: 'c', v: 0 }, { t: 'm', v: 0, l: 0 }, { t: 'r', v: 0, k: 0 }, { t: 'r', v: 0, k: 1 }, { t: 'r', v: 0, k: 2 }];
+const partKey = c => c.t === 'r' ? c.t + c.k : c.t;
+const TOOLS = ALL_TOOLS.filter(T => PUZZLE.parts[partKey(T)]);      // only today's parts
+// how many of a part are still in the box (today's count minus those on the board)
+const left = key => (PUZZLE.parts[key] || 0) - grid.flat().filter(c => c && partKey(c) === key).length;
 function renderTools() {
   const el = document.getElementById('tools');
-  el.innerHTML = TOOLS.map((_, i) => `<canvas class="part" data-i="${i}"></canvas>`).join('') +
+  el.innerHTML = TOOLS.map((_, i) => `<div class="slot"><canvas class="part" data-i="${i}"></canvas><span class="n" data-n="${i}"></span></div>`).join('') +
     `<button class="tool" id="clear">clear</button>`;
   el.querySelectorAll('.part').forEach(c => {
     const T = TOOLS[+c.dataset.i], n = 44, dpr = window.devicePixelRatio || 1;
     c.width = c.height = n * dpr; c.style.width = c.style.height = n + 'px';
     const g = c.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
     drawPiece(g, 0, 0, n, T, '#9a9a9a');
-    c.addEventListener('pointerdown', ev => startDrag(ev, { ...T }, null));
+    c.addEventListener('pointerdown', ev => { if (left(partKey(T)) > 0) startDrag(ev, { ...T }, null); });
   });
   document.getElementById('clear').onclick = () => { grid = grid.map(r => r.map(() => null)); save(); draw(); };
+  updateCounts();
+}
+function updateCounts() {
+  document.querySelectorAll('#tools .slot').forEach((el, i) => {
+    const n = left(partKey(TOOLS[i]));
+    el.querySelector('.n').textContent = n;
+    el.classList.toggle('empty', n <= 0);
+  });
 }
 
 // ---- drag & drop ----
@@ -296,9 +485,36 @@ function cellAt(ev) {
 // the board as it would look if the dragged part were dropped right now
 function viewGrid() {
   if (!drag || !drag.moved || !drag.over) return grid;
-  const G = grid.map(r => r.slice());
-  G[drag.over[1]][drag.over[0]] = drag.c;
+  const G = grid.map(r => r.map(c => c && { ...c }));       // copies, so the preview can't change the real board
+  G[drag.over[1]][drag.over[0]] = { ...drag.c };
+  settle(G, ...drag.over);
   return G;
+}
+
+// ---- self-bending waveguides ----
+// does whatever lies beyond side `sd` of cell (x, y) connect back into it?
+function faces(G, x, y, sd) {
+  const nx = x + DX[sd], ny = y + DY[sd];
+  if (nx < 0) return ny === LASER_ROW;                                   // the laser
+  if (nx >= COLS) return DETS.some(D => D.row === ny);                   // a target circle
+  if (ny < 0 || ny >= ROWS) return false;
+  const c = G[ny][nx];
+  return !!c && PORTS(c).includes(opp(sd));
+}
+// give a waveguide the shape that connects to the most neighbours; keep its
+// current shape on a tie, and never touch one the player rotated by hand
+function autoFit(G, x, y) {
+  const c = G[y] && G[y][x];
+  if (!c || c.t !== 'w' || c.manual) return;
+  const score = v => WG[v].filter(sd => faces(G, x, y, sd)).length;
+  let best = c.v;
+  WG.forEach((_, v) => { if (score(v) > score(best)) best = v; });
+  c.v = best;
+}
+// after a part lands at (x, y): fit it, then let neighbouring waveguides follow
+function settle(G, x, y) {
+  autoFit(G, x, y);
+  for (let sd = 0; sd < 4; sd++) autoFit(G, x + DX[sd], y + DY[sd]);
 }
 function startDrag(ev, c, from) {
   ev.preventDefault();
@@ -314,7 +530,7 @@ function showGhost(ev) {
   ghost.style.left = (ev.clientX - n / 2) + 'px'; ghost.style.top = (ev.clientY - n / 2) + 'px';
   ghost.style.display = 'block';
 }
-const NVAR = { w: WG.length, c: CP.length, r: RING_TURNS };
+const NVAR = { w: WG.length, c: CP.length, m: MZ_PORTS.length, r: RING.length };
 
 cv.addEventListener('pointerdown', ev => {
   if (ev.button !== 0) return;
@@ -335,9 +551,15 @@ window.addEventListener('pointermove', ev => {
 window.addEventListener('pointerup', () => {
   if (!drag) return;
   if (!drag.moved) {
-    if (drag.from) drag.c.v = (drag.c.v + 1) % NVAR[drag.c.t];   // tap = rotate
+    if (drag.from && drag.c.t === 'm') drag.c.l = ((drag.c.l || 0) + 1) % MZ_LEVELS.length;   // tap = dimmer setting
+    else if (drag.from) {                                                                      // tap = rotate
+      drag.c.v = (drag.c.v + 1) % NVAR[drag.c.t];
+      if (drag.c.t === 'w') drag.c.manual = true;               // the player's choice sticks
+    }
   } else if (drag.over) {
+    delete drag.c.manual;                                        // a moved waveguide fits its new spot
     grid[drag.over[1]][drag.over[0]] = drag.c;                   // drop (replaces what's there)
+    settle(grid, ...drag.over);
   }
   drag = null; ghost.style.display = 'none';
   save(); draw();
