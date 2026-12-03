@@ -198,6 +198,18 @@ const PUZZLES = [
   // white light can give (couplers and MZIs dim every colour equally). Blue has to be
   // separated, dimmed, and brought back into yellow's waveguide with a coupler.
   { targets: { 2: [.25, .5, 0], 3: [.25, .5, 0], 4: [0, 0, 1] }, parts: { w: 14, c: 1, m: 1, r0: 1, r2: 1 } },
+  // hard: every technique at once, and no spare waveguides. Separate blue and
+  // yellow, get rid of pink, dim yellow, merge it back with blue (½ blue + ¼ yellow
+  // is uneven, so merging is the only way), then split the coupler's second output
+  // into its colours with the yellow ring: ¼ yellow and ½ blue.
+  { targets: { 2: [.5, .25, 0], 3: [0, .25, 0], 4: [.5, 0, 0] }, parts: { w: 8, c: 1, m: 1, r0: 1, r1: 1, r2: 1 } },
+  // hardest: two MZIs, two chained merges, and a final circle wanting all three
+  // colours at three different strengths (¼ blue, ½ yellow, ⅛ pink). Split white
+  // into its colours; halve pink (MZI 1); merge it with blue (coupler 1). One of
+  // coupler 1's outputs is halved again (MZI 2) for the top circle; the other merges
+  // with full yellow (coupler 2) for the final circle. Coupler 2's second output
+  // gives up its yellow to a second yellow ring. No spare waveguides.
+  { targets: { 2: [.25, 0, .125], 3: [.25, .5, .125], 4: [0, .5, 0] }, parts: { w: 8, c: 2, m: 2, r0: 1, r1: 2 } },
 ];
 // ?level=N in the URL plays puzzle N (1-based) instead of today's, for testing
 const LEVEL = parseInt(new URLSearchParams(location.search).get('level'), 10);
