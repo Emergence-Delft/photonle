@@ -333,7 +333,13 @@ function drawPiece(g, ox, oy, size, c, color = PAL.ink, arms = [0, 1, 2, 3]) {
   const lw = WG_W();
   const at = u => [ox + u[0] * size, oy + u[1] * size];
   const guide = (a, b) => poly(guidePts(a, b).map(at), color, lw, g);
-  if (c.t === 'w') guide(...WG[c.v]);
+  if (c.t === 'w') {
+    const age = c.born ? performance.now() - c.born : Infinity;
+    if (age < GROW_MS && WG[c.v].includes(c.grow)) {          // just drawn: grow in from where the line came from
+      const [a, b] = WG[c.v][0] === c.grow ? WG[c.v] : [WG[c.v][1], WG[c.v][0]];
+      poly(cut(guidePts(a, b), age / GROW_MS).map(at), color, lw, g);
+    } else guide(...WG[c.v]);
+  }
   else if (c.t === 'c') {
     arms.forEach(sd => poly([MID[sd], [.5, .5]].map(at), color, lw, g));
     drawMirror(g, ox, oy, size, c);
@@ -373,6 +379,7 @@ function draw() {
     T = (performance.now() - animStart) / 1000 * FLOW_SPEED - 1;
     if (T > lastT + .3) { animStart = -1; T = Infinity; }
   }
+  if (pen && pen.moved) T = 0;                              // drawing: hold the light back until it's done
   const flowing = T !== Infinity;
   const reach = (st, ln) => Math.max(0, Math.min(1, (T - st) / ln));   // how much of a stretch is lit
   // stretches of light that feed a solved target glow (once the light has arrived)
@@ -751,6 +758,93 @@ function showGhost(ev) {
 }
 const NVAR = { w: WG.length, c: CP.length, r: RING.length };   // rotations (tapping an MZI changes its setting instead)
 
+// ---- drawing waveguides ----
+// press on an empty cell (or the laser) and drag through neighbouring cells to
+// lay waveguides along the way; corners bend to follow the path. Dragging back
+// over the path takes the last cells away again. Drawing stops at cells that
+// already have a part, and when the waveguides run out. A tap on an empty cell
+// places a single waveguide.
+let pen = null;     // { path: [[x, y]], into: side the first cell is entered from (or -1), moved }
+const sideTo = ([x, y], [nx, ny]) => nx > x ? 0 : ny > y ? 1 : nx < x ? 2 : 3;
+// shape the waveguide at path[i] from the cells before and after it
+function penShape(i) {
+  const P_ = pen.path, [x, y] = P_[i], c = grid[y][x];
+  const a = i > 0 ? sideTo(P_[i], P_[i - 1]) : pen.into, b = i < P_.length - 1 ? sideTo(P_[i], P_[i + 1]) : -1;
+  if (a >= 0 && b >= 0) { c.v = WG.findIndex(g => g.includes(a) && g.includes(b)); c.manual = true; }   // set by the path
+  else {                                                                     // an end: straight for now, fitted at the end
+    const s1 = a >= 0 ? a : b;
+    c.v = s1 >= 0 ? WG.findIndex(g => g.includes(s1) && g.includes(opp(s1))) : 0;
+    delete c.manual;
+  }
+}
+function penStart(x, y, into, ev) {
+  pen = { path: [[x, y]], into, moved: false, touch: ev.pointerType !== 'mouse' };
+}
+// try to extend the path by one cell; returns false if it can't go there
+function penStep(nx, ny) {
+  const P_ = pen.path, last = P_[P_.length - 1];
+  const prev = P_[P_.length - 2];
+  if (prev && prev[0] === nx && prev[1] === ny) {                           // back over the path: undo the last cell
+    grid[last[1]][last[0]] = null; P_.pop(); penShape(P_.length - 1); return true;
+  }
+  if (nx < 0 || ny < 0 || nx >= COLS || ny >= ROWS || grid[ny][nx]) return false;   // off the board, or taken
+  if (P_.some(([px, py]) => px === nx && py === ny)) return false;               // no loops
+  if (left('w') <= 0) return false;                                              // out of waveguides
+  grid[ny][nx] = { t: 'w', v: 0, born: performance.now(), grow: sideTo([nx, ny], last) }; P_.push([nx, ny]);
+  penAdded();
+  penShape(P_.length - 2); penShape(P_.length - 1);
+  return true;
+}
+const GROW_MS = 90;          // how long a newly drawn cell takes to grow in
+const EDGE = .25;            // how far (in cells) the pointer must be into the next cell straight ahead (or back) to take it
+const TURN = .5;             // ...and into a cell to the side, to turn: turning takes more commitment than going on
+let growUntil = 0;
+// a cell was added: buzz on phones, and keep redrawing while it grows in
+function penAdded() {
+  if (pen.touch && navigator.vibrate) try { navigator.vibrate(6); } catch (e) {}
+  const was = growUntil > performance.now();
+  growUntil = performance.now() + GROW_MS + 16;
+  if (!was) { const tick = () => { draw(); if (performance.now() < growUntil) requestAnimationFrame(tick); }; requestAnimationFrame(tick); }
+}
+// follow the pointer at (cx, cy) in client coordinates. The line takes a
+// cell ahead once the pointer is a quarter of the way into it, but turns only
+// once the pointer is half way into a cell to the side, so the line doesn't
+// flicker along cell edges or step sideways when a stroke drifts. When the
+// pointer is past a corner it keeps going the way it was heading.
+// final: on release, go into whatever cell the pointer is in, however far in
+function penTrack(cx, cy, final) {
+  const r = cv.getBoundingClientRect();
+  pen.cx = cx; pen.cy = cy; pen.px = cx - r.left; pen.py = cy - r.top;
+  const gx = (pen.px - OX) / S, gy = (pen.py - OY) / S;
+  for (let guard = 0; guard < 2 * (COLS + ROWS); guard++) {
+    const P_ = pen.path, [lx, ly] = P_[P_.length - 1];
+    const past = [gx - (lx + 1), gy - (ly + 1), lx - gx, ly - gy];         // how far past each edge: E S W N
+    const head = P_.length > 1 ? sideTo(P_[P_.length - 2], P_[P_.length - 1]) : pen.into >= 0 ? opp(pen.into) : -1;
+    const need = sd => final ? 1e-6 : head < 0 || sd === head || sd === opp(head) ? EDGE : TURN;
+    const sides = [0, 1, 2, 3].filter(sd => past[sd] >= need(sd));
+    if (!sides.length) break;
+    sides.sort((a, b) => (b === head) - (a === head) || past[b] - past[a]);
+    if (!pen.moved) {                                                        // leaving the first cell: it becomes a line
+      if (left('w') <= 0) break;
+      pen.moved = true; animStart = -1; hideInspect();
+      grid[ly][lx] = { t: 'w', v: 0, born: performance.now(), grow: pen.into }; penShape(0); penAdded();
+    }
+    if (!sides.some(sd => penStep(lx + DX[sd], ly + DY[sd]))) break;
+  }
+}
+function penEnd() {
+  if (pen.moved && pen.cx !== undefined) penTrack(pen.cx, pen.cy, true);
+  const P_ = pen.path;
+  if (!pen.moved) {                                                          // a tap: one waveguide
+    const [x, y] = P_[0];
+    if (!grid[y][x] && left('w') > 0) { grid[y][x] = { t: 'w', v: 0 }; penShape(0); }
+  }
+  const [fx, fy] = P_[0], [lx, ly] = P_[P_.length - 1];
+  for (const [x, y] of P_) if (grid[y][x]) { delete grid[y][x].born; delete grid[y][x].grow; }
+  pen = null;
+  if (grid[fy][fx]) { settle(grid, fx, fy); settle(grid, lx, ly); save(); flow(); }   // fit both ends to their neighbours
+}
+
 // touch: a long press opens the inspector instead of rotating or dragging
 let press = null;   // { timer, shown }
 cv.addEventListener('pointerdown', ev => {
@@ -759,17 +853,32 @@ cv.addEventListener('pointerdown', ev => {
   if (ev.pointerType !== 'mouse') {
     const at = { cx: ev.clientX, cy: ev.clientY };
     press = { shown: false, sx: ev.clientX, sy: ev.clientY,
-              timer: setTimeout(() => { if (!drag || !drag.moved) { drag = null; press.shown = true; showInspect(at); } }, 450) };
+              timer: setTimeout(() => {
+                if (pen && pen.moved) return;                              // already drawing
+                if (!drag || !drag.moved) { drag = null; pen = null; press.shown = true; showInspect(at); }
+              }, 450) };
   }
-  const at = cellAt(ev); if (!at || !grid[at[1]][at[0]]) { if (ev.pointerType !== 'mouse') ev.preventDefault(); return; }
-  startDrag(ev, grid[at[1]][at[0]], at);
+  const at = cellAt(ev);
+  if (at && grid[at[1]][at[0]]) { startDrag(ev, grid[at[1]][at[0]], at); return; }   // a part: move / tap it
+  ev.preventDefault();
+  if (at) { penStart(at[0], at[1], -1, ev); return; }                            // an empty cell: draw from here
+  // the laser: draw out of it, along its row
+  const r = cv.getBoundingClientRect(), [lx, ly] = P(-1, LASER_ROW, [.5, .5]);
+  if (Math.abs(ev.clientX - r.left - lx) < S * .6 && Math.abs(ev.clientY - r.top - ly) < S * .5 && !grid[LASER_ROW][0])
+    penStart(0, LASER_ROW, 2, ev);
 });
 cv.addEventListener('pointermove', ev => {                  // mouse: hover to inspect
-  if (ev.pointerType === 'mouse' && !drag) showInspect({ cx: ev.clientX, cy: ev.clientY });
+  if (ev.pointerType === 'mouse' && !drag && !pen) showInspect({ cx: ev.clientX, cy: ev.clientY });
 });
 cv.addEventListener('pointerleave', ev => { if (ev.pointerType === 'mouse') hideInspect(); });
 window.addEventListener('pointermove', ev => {
   if (press && !press.shown && Math.hypot(ev.clientX - press.sx, ev.clientY - press.sy) >= 6) { clearTimeout(press.timer); press = null; }
+  if (pen) {
+    const evs = ev.getCoalescedEvents ? ev.getCoalescedEvents() : [];
+    for (const e of evs.length ? evs : [ev]) { if (!pen) break; penTrack(e.clientX, e.clientY); }
+    if (pen) draw();
+    return;
+  }
   if (!drag) return;
   if (!drag.moved) {
     if (Math.hypot(ev.clientX - drag.sx, ev.clientY - drag.sy) < 6) return;
@@ -785,8 +894,9 @@ window.addEventListener('pointerup', () => {
   if (press) {
     clearTimeout(press.timer);
     const shown = press.shown; press = null;
-    if (shown) { hideInspect(); return; }                    // the long press was for looking, not changing
+    if (shown) { hideInspect(); pen = null; return; }        // the long press was for looking, not changing
   }
+  if (pen) { penEnd(); return; }
   if (!drag) return;
   let changed = drag.moved ? !!drag.over || !!drag.from : !!drag.from;
   if (!drag.moved) {
@@ -805,6 +915,7 @@ window.addEventListener('pointerup', () => {
   if (changed) flow(); else draw();                          // let the light run out again after a change
 });
 window.addEventListener('pointercancel', () => {
+  if (pen) { penEnd(); }
   if (drag && drag.moved && drag.from) grid[drag.from[1]][drag.from[0]] = drag.c;
   drag = null; ghost.style.display = 'none'; draw();
 });
