@@ -1,0 +1,13 @@
+[package]
+name = "photonle-search"
+version = "0.1.0"
+edition = "2021"
+description = "Fast backtracking search for photonle levels (called by solver.js)"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

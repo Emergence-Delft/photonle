@@ -14,7 +14,7 @@
   *{box-sizing:border-box}
   html,body{margin:0;background:var(--bg);color:var(--text);
     font:14px/1.4 "Helvetica Neue",Helvetica,Arial,sans-serif}
-  main{max-width:620px;margin:0 auto;padding:28px 18px;display:flex;flex-direction:column;align-items:center;gap:18px}
+  main{max-width:620px;margin:0 auto;padding:54px 18px 28px;display:flex;flex-direction:column;align-items:center;gap:18px}
   canvas{width:100%;display:block;touch-action:none;user-select:none}
   .part{width:44px;height:44px;cursor:grab;touch-action:none;border-radius:0}
   .part:hover{background:#111}
@@ -22,21 +22,52 @@
   .slot .n{font-size:11px;color:var(--dim)}
   .slot.empty{opacity:.25}
   .slot.empty .part{cursor:default}
-  #level{position:absolute;top:14px;right:14px;background:var(--bg);color:var(--text);
-    border:1px solid var(--faint);border-radius:0;padding:4px 6px;font:inherit;font-size:13px;cursor:pointer}
+  /* top right: today's puzzle, the tutorial, and the archive of every level */
+  #nav{position:absolute;top:14px;right:14px;display:flex;gap:6px}
+  #nav button,#nav select{background:var(--bg);color:var(--dim);border:1px solid var(--faint);border-radius:0;
+    padding:4px 8px;font:inherit;font-size:13px;cursor:pointer}
+  #nav .on{color:var(--text);border-color:var(--text)}
+  #nav option{color:var(--text)}
   #tools{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:center}
   .tool{background:none;border:1px solid transparent;border-radius:0;padding:6px 10px;color:var(--text);
     font:inherit;cursor:pointer;display:flex;align-items:center;gap:6px}
   .tool:hover{border-color:var(--faint)}
+  /* light inspector: what's in a waveguide, or what a circle has vs needs */
+  #tip{position:fixed;display:none;pointer-events:none;z-index:6;background:#0b0b0b;border:1px solid #2a2a2a;
+    padding:8px 10px;font-size:12px;min-width:170px}
+  #tip .tt{color:var(--dim);margin-bottom:6px}
+  #tip .r{display:flex;align-items:center;gap:8px;margin:3px 0}
+  #tip .b{position:relative;flex:1;height:8px;background:#161616}
+  #tip .b b{position:absolute;left:0;top:0;bottom:0}
+  #tip .b u{position:absolute;top:-2px;bottom:-2px;border-right:2px solid var(--text)}
+  #tip .v{min-width:64px;text-align:right;font-variant-numeric:tabular-nums}
+  #tip .v s{color:var(--dim);text-decoration:none}
+  #tip{max-width:290px}
+  #tip .pn{font-weight:500;margin-bottom:3px}
+  #tip .pd{margin-bottom:5px;line-height:1.35}
+  #tip .pr{color:var(--dim);line-height:1.35;margin-bottom:2px}
+  #tip .pn + .pd + .pr + .tt{margin-top:8px}
+  /* the intro: a title above the board, and a way on once it's solved */
+  #caption{color:var(--dim);font-size:13px;min-height:1.2em;text-align:center}
+  #next{visibility:hidden;background:none;border:1px solid var(--text);border-radius:0;color:var(--text);
+    font:inherit;padding:6px 14px;cursor:pointer}
 </style>
 </head>
 <body>
-<select id="level" aria-label="Level"></select>
+<nav id="nav">
+  <button id="daily">daily</button>
+  <select id="tutorial" aria-label="Tutorial"></select>
+  <select id="archive" aria-label="Archive"></select>
+</nav>
 <main>
+  <div id="caption"></div>
   <canvas id="c"></canvas>
+  <button id="next"></button>
   <div id="tools"></div>
 </main>
+<div id="tip"></div>
 
+<script src="levels.js"></script>
 <script>
 "use strict";
 // ---------------------------------------------------------------------------
@@ -149,7 +180,8 @@ function behave(c, e, p) {
 function trace(G) {
   const lit = [], det = DETS.map(() => [0, 0, 0]);
   const arrivals = [];          // { i: target, path: indices into lit } — which stretches fed which target
-  const q = [{ x: 0, y: LASER_ROW, d: 0, p: [1, 1, 1], path: [] }];
+  // dist: cells travelled from the laser, so the drawing can let light flow in
+  const q = [{ x: 0, y: LASER_ROW, d: 0, p: [1, 1, 1], path: [], dist: 0 }];
   let steps = 0;
   while (q.length && steps++ < 5000) {
     const b = q.shift();
@@ -157,18 +189,22 @@ function trace(G) {
     if (b.x < 0 || b.y < 0 || b.x >= COLS || b.y >= ROWS) {
       if (b.x === COLS && b.d === 0) {
         const i = DETS.findIndex(D => D.row === b.y);
-        if (i >= 0) { b.p.forEach((v, k) => det[i][k] += v); arrivals.push({ i, path: b.path }); }
+        if (i >= 0) { b.p.forEach((v, k) => det[i][k] += v); arrivals.push({ i, path: b.path, dist: b.dist }); }
       }
       continue;
     }
     if (!G[b.y][b.x]) continue;
     const c = oriented(G, b.x, b.y);
     const outs = behave(c, opp(b.d), b.p), here = [];
-    outs.forEach(o => { here.push(lit.length); lit.push({ x: b.x, y: b.y, pts: o.pts, p: o.p, ring: o.ring ? c : null }); });
+    // st/ln: when light starts along a stretch and how long it takes, in cells
+    // (a part's shared stretches fill the first half of the cell, its exits the second)
+    const split = outs.some(o => o.s < 0);
+    outs.forEach(o => { here.push(lit.length); lit.push({ x: b.x, y: b.y, pts: o.pts, p: o.p, ring: o.ring ? c : null,
+                                                          st: b.dist + (split && o.s >= 0 ? .5 : 0), ln: split ? .5 : 1 }); });
     // a beam leaving the cell has passed the cell's shared stretches (s = -1) and its own exit
     const shared = here.filter((_, j) => outs[j].s < 0);
     outs.forEach((o, j) => {
-      if (o.s >= 0) q.push({ x: b.x + DX[o.s], y: b.y + DY[o.s], d: o.s, p: o.p, path: b.path.concat(shared, here[j]) });
+      if (o.s >= 0) q.push({ x: b.x + DX[o.s], y: b.y + DY[o.s], d: o.s, p: o.p, path: b.path.concat(shared, here[j]), dist: b.dist + 1 });
     });
   }
   return { lit, det, arrivals };
@@ -178,56 +214,23 @@ function trace(G) {
 // daily puzzle
 const now = new Date();
 const DAY = Math.floor((Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - Date.UTC(2026, 10, 1)) / 864e5) + 1;
-// Hand-made puzzles, one per day in rotation. Each has:
-//   targets: circle row -> wanted brightness of [blue, yellow, pink]
-//            (1 = the laser's full brightness; couplers halve, MZIs dim)
-//   parts:   today's parts (w waveguide, c coupler, m MZI, r0/r1/r2 rings;
-//            0 blue, 1 yellow, 2 pink)
-// Every puzzle has been checked to be solvable with exactly these parts
-// (plus two spare waveguides).
-const PUZZLES = [
-  { targets: { 1: [0, 0, 1], 2: [.5, 0, 0], 4: [0, 1, 0] },          parts: { w: 14, m: 1, r1: 1, r2: 1 } },
-  { targets: { 0: [.5, .5, .5], 2: [0, .25, .25], 4: [.25, 0, 0] },  parts: { w: 14, c: 1, m: 1, r0: 1 } },
-  { targets: { 1: [.25, 0, 0], 2: [0, .25, .25], 3: [0, .5, 0] },    parts: { w: 11, c: 1, m: 2, r0: 1, r1: 1 } },
-  { targets: { 0: [.25, .25, 0], 2: [.25, 0, .25], 4: [0, .5, 0] },  parts: { w: 13, c: 1, m: 2, r1: 1, r2: 1 } },
-  { targets: { 1: [.25, 0, 0], 2: [0, .25, .25], 4: [.25, .25, .25] }, parts: { w: 12, c: 1, m: 1, r0: 1 } },
-  // couplers essential: blue is wanted in all three circles, so the light has to
-  // be copied twice, and with no MZI the ½ / ¼ brightness can only come from couplers
-  { targets: { 0: [.5, 0, .5], 2: [.25, .25, 0], 4: [.25, .25, .25] }, parts: { w: 14, c: 2, r1: 1, r2: 1 } },
-  // merging essential: ¼ blue + ½ yellow is an uneven mix, which no single branch of
-  // white light can give (couplers and MZIs dim every colour equally). Blue has to be
-  // separated, dimmed, and brought back into yellow's waveguide with a coupler.
-  { targets: { 2: [.25, .5, 0], 3: [.25, .5, 0], 4: [0, 0, 1] }, parts: { w: 14, c: 1, m: 1, r0: 1, r2: 1 } },
-  // hard: every technique at once, and no spare waveguides. Separate blue and
-  // yellow, get rid of pink, dim yellow, merge it back with blue (½ blue + ¼ yellow
-  // is uneven, so merging is the only way), then split the coupler's second output
-  // into its colours with the yellow ring: ¼ yellow and ½ blue.
-  { targets: { 2: [.5, .25, 0], 3: [0, .25, 0], 4: [.5, 0, 0] }, parts: { w: 8, c: 1, m: 1, r0: 1, r1: 1, r2: 1 } },
-  // hardest: two MZIs, two chained merges, and a final circle wanting all three
-  // colours at three different strengths (¼ blue, ½ yellow, ⅛ pink). Split white
-  // into its colours; halve pink (MZI 1); merge it with blue (coupler 1). One of
-  // coupler 1's outputs is halved again (MZI 2) for the top circle; the other merges
-  // with full yellow (coupler 2) for the final circle. Coupler 2's second output
-  // gives up its yellow to a second yellow ring. No spare waveguides.
-  { targets: { 2: [.25, 0, .125], 3: [.25, .5, .125], 4: [0, .5, 0] }, parts: { w: 8, c: 2, m: 2, r0: 1, r1: 2 } },
-];
-// ?level=N in the URL plays puzzle N (1-based) instead of today's, for testing
-const LEVEL = parseInt(new URLSearchParams(location.search).get('level'), 10);
+// the levels (PUZZLES, and the intro's INTRO) are in levels.js
+// ?level=N in the URL plays puzzle N (1-based) instead of today's, for testing;
+// ?intro=N plays step N of the intro
+const INTROS = typeof INTRO !== 'undefined' ? INTRO : [];
+const QS = new URLSearchParams(location.search);
+const LEVEL = parseInt(QS.get('level'), 10);
+let INTRO_N = parseInt(QS.get('intro'), 10);
+// a first visit (no level asked for, intro never finished or skipped) starts the intro
+if (!(INTRO_N >= 1) && !QS.has('level') && INTROS.length) {
+  let done = true;
+  try { done = !!localStorage.getItem('photonle:introDone'); } catch (e) {}
+  if (!done) INTRO_N = 1;
+}
+if (!(INTRO_N >= 1 && INTRO_N <= INTROS.length)) INTRO_N = 0;
 const PIDX = LEVEL >= 1 && LEVEL <= PUZZLES.length ? LEVEL - 1 : ((DAY - 1) % PUZZLES.length + PUZZLES.length) % PUZZLES.length;
-const PUZZLE = PUZZLES[PIDX];
+const PUZZLE = INTRO_N ? INTROS[INTRO_N - 1] : PUZZLES[PIDX];
 
-// level picker (top right): "today" or a specific level, via ?level=N
-(() => {
-  const sel = document.getElementById('level');
-  sel.innerHTML = `<option value="">today</option>` +
-    PUZZLES.map((_, i) => `<option value="${i + 1}">level ${i + 1}</option>`).join('');
-  sel.value = LEVEL >= 1 && LEVEL <= PUZZLES.length ? String(LEVEL) : '';
-  sel.onchange = () => {
-    const u = new URL(location.href);
-    if (sel.value) u.searchParams.set('level', sel.value); else u.searchParams.delete('level');
-    location.href = u.toString();
-  };
-})();
 const DETS = Object.entries(PUZZLE.targets).map(([row, w]) => ({ row: +row, w }));
 // hit: every colour arrives at exactly the wanted brightness, nothing else
 const hit = (p, w) => p.every((v, k) => Math.abs(v - w[k]) <= 0.02);
@@ -246,7 +249,7 @@ function verdict(p, w) {
 // state
 // ---------------------------------------------------------------------------
 let grid = Array.from({ length: ROWS }, () => Array(COLS).fill(null));
-const KEY = 'photonle8:' + DAY + ':' + PIDX;
+const KEY = INTRO_N ? 'photonle8:intro:' + INTRO_N : 'photonle8:' + DAY + ':' + PIDX;
 try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.length === ROWS) grid = s; } catch (e) {}
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(grid)); } catch (e) {} };
 
@@ -270,11 +273,10 @@ function layout() {
 const P = (x, y, u) => [OX + (x + u[0]) * S, OY + (y + u[1]) * S];
 
 function poly(pts, color, w, g = ctx) {
-  const ctx = g;
-  ctx.strokeStyle = color; ctx.lineWidth = w; ctx.lineCap = 'butt'; ctx.lineJoin = 'miter';
-  ctx.beginPath(); let up = true;
-  for (const p of pts) { if (!p) { up = true; continue; } up ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1]); up = false; }
-  ctx.stroke();
+  g.strokeStyle = color; g.lineWidth = w; g.lineCap = 'butt'; g.lineJoin = 'miter';
+  g.beginPath(); let up = true;
+  for (const p of pts) { if (!p) { up = true; continue; } up ? g.moveTo(p[0], p[1]) : g.lineTo(p[0], p[1]); up = false; }
+  g.stroke();
 }
 // combine the wavelengths in a waveguide into one colour:
 // power-weighted additive mix, normalised so the brightest channel is full;
@@ -315,10 +317,8 @@ function drawWindow(g, ox, oy, size, c) {
   if (c.v === 0) g.fillRect(x, y, w * f, h); else g.fillRect(x, y + h * (1 - f), w, h * f);
   g.strokeStyle = PAL.light; g.lineWidth = Math.max(1, size * .015); g.strokeRect(x, y, w, h);
 }
-// an MZI lies along whichever axis its neighbours connect on
 // which sides a part connects on
-const PORTS = c => c.t === 'w' ? WG[c.v] : c.t === 'r' ? [...RING[c.v].bus, RING[c.v].drop]
-                 : c.t === 'm' ? [0, 1, 2, 3] : [0, 1, 2, 3];
+const PORTS = c => c.t === 'w' ? WG[c.v] : c.t === 'r' ? [...RING[c.v].bus, RING[c.v].drop] : [0, 1, 2, 3];
 // an MZI lies along the axis with more connections (horizontal on a tie)
 function mzAxis(G, x, y) {
   const n = (dx, dy, side) => { const c = G[y + dy] && G[y + dy][x + dx]; return c && c.t !== 'm' && PORTS(c).includes(side) ? 1 : 0; };
@@ -328,13 +328,14 @@ function mzAxis(G, x, y) {
 }
 const oriented = (G, x, y) => G[y][x].t === 'm' ? { ...G[y][x], v: mzAxis(G, x, y) } : G[y][x];
 // draw one component with its cell's top-left at (ox, oy), on any 2D context
-function drawPiece(g, ox, oy, size, c, color = PAL.ink) {
+// arms: for a coupler, the sides to draw (default all four)
+function drawPiece(g, ox, oy, size, c, color = PAL.ink, arms = [0, 1, 2, 3]) {
   const lw = WG_W();
   const at = u => [ox + u[0] * size, oy + u[1] * size];
   const guide = (a, b) => poly(guidePts(a, b).map(at), color, lw, g);
   if (c.t === 'w') guide(...WG[c.v]);
   else if (c.t === 'c') {
-    poly([MID[2], MID[0]].map(at), color, lw, g); poly([MID[3], MID[1]].map(at), color, lw, g);
+    arms.forEach(sd => poly([MID[sd], [.5, .5]].map(at), color, lw, g));
     drawMirror(g, ox, oy, size, c);
   }
   else if (c.t === 'm') {
@@ -349,17 +350,35 @@ function drawPiece(g, ox, oy, size, c, color = PAL.ink) {
     g.beginPath(); g.arc(ox + .5 * size, oy + .5 * size, RING_R * size, 0, Math.PI * 2); g.stroke();
   }
 }
-const drawCell = (x, y, c) => { const [ox, oy] = P(x, y, [0, 0]); drawPiece(ctx, ox, oy, S, c); };
+const drawCell = (x, y, c, arms) => { const [ox, oy] = P(x, y, [0, 0]); drawPiece(ctx, ox, oy, S, c, PAL.ink, arms); };
+// a coupler's arms that are in use: light goes through them, or a neighbour
+// (or the laser, or a circle) connects to them. With none in use, all four.
+function couplerArms(G, x, y, lit) {
+  const used = [0, 1, 2, 3].filter(sd => faces(G, x, y, sd) ||
+    lit.some(L => L.x === x && L.y === y && L.p.some(v => v > 0.004) &&
+                  L.pts.some(u => u && u[0] === MID[sd][0] && u[1] === MID[sd][1])));
+  return used.length ? used : [0, 1, 2, 3];
+}
 
 function draw() {
   layout();
-  if (typeof updateCounts === 'function' && document.querySelector('#tools .slot')) updateCounts();
+  updateCounts();
   const G = viewGrid();
   const { lit, det, arrivals } = trace(G);
-  // stretches of light that feed a solved target glow
+  // flowing light: T is how far the light front has got, in cells (Infinity = everywhere)
+  const arrT = DETS.map((_, i) => Math.min(Infinity, ...arrivals.filter(a => a.i === i).map(a => a.dist)));
+  const lastT = Math.max(0, ...lit.map(L => L.st + L.ln), ...arrT.filter(isFinite).map(t => t + .85));
+  let T = Infinity;
+  if (animStart >= 0) {
+    T = (performance.now() - animStart) / 1000 * FLOW_SPEED - 1;
+    if (T > lastT + .3) { animStart = -1; T = Infinity; }
+  }
+  const flowing = T !== Infinity;
+  const reach = (st, ln) => Math.max(0, Math.min(1, (T - st) / ln));   // how much of a stretch is lit
+  // stretches of light that feed a solved target glow (once the light has arrived)
   const solved = DETS.map((D, i) => hit(det[i], D.w));
   const glowing = new Set();
-  arrivals.forEach(a => { if (solved[a.i]) a.path.forEach(n => glowing.add(n)); });
+  if (!flowing) arrivals.forEach(a => { if (solved[a.i]) a.path.forEach(n => glowing.add(n)); });
   ctx.clearRect(0, 0, cv.width, cv.height);
 
   // grid dots
@@ -370,11 +389,12 @@ function draw() {
     const d = Math.max(2, S * .05); ctx.fillRect(px - d / 2, py - d / 2, d, d);
   }
   // components
-  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) if (G[y][x]) drawCell(x, y, oriented(G, x, y));
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++)
+    if (G[y][x]) drawCell(x, y, oriented(G, x, y), G[y][x].t === 'c' ? couplerArms(G, x, y, lit) : undefined);
 
   // laser + its lead
   const [lx, ly] = P(-1, LASER_ROW, [.5, .5]);
-  strands([[lx, ly], P(0, LASER_ROW, [0, .5])], [1, 1, 1], solved.some(Boolean));
+  flowStrand([[lx, ly], P(0, LASER_ROW, [0, .5])], [1, 1, 1], !flowing && solved.some(Boolean), reach(-1, 1));
   ctx.fillStyle = PAL.light;
   const ls = S * .34; ctx.fillRect(lx - ls / 2 - S * .1, ly - ls / 2, ls, ls);
 
@@ -385,12 +405,17 @@ function draw() {
     const a = JSON.stringify(L.pts), b = JSON.stringify([...L.pts].reverse());
     const key = L.x + ',' + L.y + ':' + (a < b ? a : b) + (L.ring ? 'r' : '');
     const m = merged.get(key), glow = glowing.has(n);
-    if (m) { m.p = m.p.map((v, k) => v + L.p[k]); m.glow = m.glow || glow; }
+    if (m) { m.p = m.p.map((v, k) => v + L.p[k]); m.glow = m.glow || glow; if (L.st < m.st) { m.st = L.st; m.ln = L.ln; } }
     else merged.set(key, { ...L, p: [...L.p], glow });
   });
+  inspect.segs = [];
   for (const L of merged.values()) {
-    strands(L.pts.map(u => u && P(L.x, L.y, u)), L.p, L.glow);
-    if (L.ring) {
+    const f = reach(L.st, L.ln);
+    if (f <= 0) continue;
+    const px = L.pts.map(u => u && P(L.x, L.y, u));
+    flowStrand(px, L.p, L.glow, f);
+    if (f >= 1) inspect.segs.push({ pts: px, p: L.p, x: L.x, y: L.y });
+    if (L.ring && f >= 1) {
       const [cx, cy] = P(L.x, L.y, [.5, .5]);
       ctx.save();
       if (L.glow) { ctx.shadowColor = PAL.col[L.ring.k]; ctx.shadowBlur = S * .3; }
@@ -408,15 +433,17 @@ function draw() {
   }
 
   // detectors
+  inspect.targets = [];
   DETS.forEach((D, i) => {
-    const p = det[i];
+    const arrived = reach(arrT[i], .85);                    // light reaches the circle at the end of its stub
+    const p = arrived >= 1 ? det[i] : [0, 0, 0];
     const [ex, ey] = P(COLS, D.row, [0, .5]);
     const [dx, dy] = P(COLS, D.row, [.85, .5]);
     const L = level(D.w), col = mix(D.w.map(v => v / L));   // wanted colour at full strength
     const r = S * .3 * Math.sqrt(L);                        // circle area = required brightness
     poly([[ex, ey], [dx - r, dy]], PAL.faint, WG_W());
-    if (p.some(v => v > 0.004)) strands([[ex, ey], [dx - r, dy]], p, solved[i]);
-    const ok = solved[i];
+    if (arrived > 0) flowStrand([[ex, ey], [dx - r, dy]], det[i], !flowing && solved[i], arrived);
+    const ok = solved[i] && !flowing;
     if (ok) {                                               // just right: a soft glow
       ctx.save();
       ctx.shadowColor = col; ctx.shadowBlur = S * .45; ctx.fillStyle = col;
@@ -446,8 +473,178 @@ function draw() {
       ctx.fillStyle = ok ? col : PAL.dim;
       ctx.fillText(msg, dx, dy + r + S * .13);
     }
+    inspect.targets.push({ cx: dx, cy: dy, r, D, p });
   });
+  if (inspect.at) showInspect(inspect.at);                  // keep an open inspector up to date
+  updateNext(solved.every(Boolean) && !flowing);
 }
+
+// ---- top right: daily, tutorial, archive ----
+(() => {
+  const go = (key, val, skipIntro) => {
+    const u = new URL(location.href);
+    u.searchParams.delete('level'); u.searchParams.delete('intro');
+    if (key) u.searchParams.set(key, val);
+    if (skipIntro) try { localStorage.setItem('photonle:introDone', '1'); } catch (e) {}   // choosing a level skips the intro
+    location.href = u.toString();
+  };
+  const daily = document.getElementById('daily'), tut = document.getElementById('tutorial'), arc = document.getElementById('archive');
+  const onArchive = !INTRO_N && LEVEL >= 1 && LEVEL <= PUZZLES.length;
+  const todayIdx = ((DAY - 1) % PUZZLES.length + PUZZLES.length) % PUZZLES.length;
+  daily.classList.toggle('on', !INTRO_N && !onArchive);
+  daily.onclick = () => go(null, null, true);
+  tut.innerHTML = `<option value="" disabled>tutorial</option>` +
+    INTROS.map((L, i) => `<option value="${i + 1}">${i + 1} · ${L.name || L.title || ''}</option>`).join('');
+  tut.value = INTRO_N ? String(INTRO_N) : '';
+  tut.classList.toggle('on', !!INTRO_N);
+  tut.onchange = () => go('intro', tut.value);
+  if (!INTROS.length) tut.style.display = 'none';
+  arc.innerHTML = `<option value="" disabled>archive</option>` +
+    PUZZLES.map((_, i) => `<option value="${i + 1}">level ${i + 1}${i === todayIdx ? ' · today' : ''}</option>`).join('');
+  arc.value = onArchive ? String(LEVEL) : '';
+  arc.classList.toggle('on', onArchive);
+  arc.onchange = () => go('level', arc.value, true);
+})();
+
+// ---- the intro: a title above the board, and "next" once it's solved ----
+const nextBtn = document.getElementById('next');
+if (INTRO_N) document.getElementById('caption').textContent = `learn ${INTRO_N} of ${INTROS.length} · ${PUZZLE.title || ''}`;
+function updateNext(done) {
+  if (!INTRO_N) return;
+  const last = INTRO_N === INTROS.length;
+  nextBtn.textContent = last ? 'on to today\'s puzzle →' : 'next →';
+  nextBtn.style.visibility = done ? 'visible' : 'hidden';
+}
+nextBtn.onclick = () => {
+  const u = new URL(location.href);
+  u.searchParams.delete('intro'); u.searchParams.delete('level');
+  if (INTRO_N < INTROS.length) u.searchParams.set('intro', INTRO_N + 1);
+  else try { localStorage.setItem('photonle:introDone', '1'); } catch (e) {}
+  location.href = u.toString();
+};
+
+// ---- flowing light ----
+// after each change the light runs out from the laser, so you can see where it
+// goes and in which order it splits
+const FLOW_SPEED = 14;                                     // cells per second
+let animStart = -1;
+function flow() {
+  animStart = performance.now();
+  const tick = () => { draw(); if (animStart >= 0) requestAnimationFrame(tick); };
+  requestAnimationFrame(tick);
+}
+// the first fraction f of a polyline
+function cut(pts, f) {
+  if (f >= 1) return pts;
+  const len = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
+  let want = f * pts.slice(1).reduce((s, q, i) => s + len(pts[i], q), 0);
+  const out = [pts[0]];
+  for (let i = 1; i < pts.length; i++) {
+    const d = len(pts[i - 1], pts[i]);
+    if (want >= d) { out.push(pts[i]); want -= d; }
+    else { out.push(lerp(pts[i - 1], pts[i], d ? want / d : 0)); break; }
+  }
+  return out;
+}
+function flowStrand(pts, p, glow, f) {
+  if (f <= 0) return;
+  const part = cut(pts, f);
+  strands(part, p, glow);
+  if (f < 1 && Math.max(...p) > 0.004) {                   // a bright head on the light front
+    const [hx, hy] = part[part.length - 1];
+    ctx.fillStyle = PAL.light;
+    ctx.beginPath(); ctx.arc(hx, hy, WG_W() * .8, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+// ---- light inspector ----
+// hover (or long-press on touch) a lit waveguide to see what's in it, or a
+// circle to see what it has against what it needs
+const inspect = { segs: [], targets: [], at: null };
+const tip = document.getElementById('tip');
+const FR = { '1/2': '½', '1/4': '¼', '3/4': '¾', '1/8': '⅛', '3/8': '⅜', '5/8': '⅝', '7/8': '⅞' };
+function frac(v) {
+  if (v < 0.004) return '0';
+  for (const d of [1, 2, 4, 8, 16, 32]) {
+    const n = Math.round(v * d);
+    if (Math.abs(v - n / d) < 0.002) return d === 1 ? String(n) : FR[n + '/' + d] || n + '/' + d;
+  }
+  return v.toFixed(2);
+}
+const NAMES = ['blue', 'yellow', 'pink'];
+// what each part does in the game, and what the real component is (shown in the toolbox)
+function partInfo(c) {
+  if (c.t === 'w') return { name: 'waveguide',
+    does: 'Guides light from cell to cell. It bends by itself to join its neighbours; tap it to turn it yourself.',
+    real: 'On a chip it\'s a thin strip of silicon or silicon nitride that traps light, like an optical fibre drawn on the surface.' };
+  if (c.t === 'c') return { name: 'coupler',
+    does: 'Sends half the light straight on and reflects the other half. Light coming in from two sides gets mixed into both outputs. Tap to flip the mirror.',
+    real: 'On a chip this is a directional coupler: two waveguides run so close together that light leaks from one into the other.' };
+  if (c.t === 'm') return { name: 'MZI (Mach-Zehnder interferometer)',
+    does: 'Dims every colour equally: to 100%, 50% or 25%. Tap to change it; the window shows the setting. It turns by itself to fit its neighbours.',
+    real: 'It splits the light into two arms and a heater delays one of them, so the halves partly cancel when they meet again. Used to switch and modulate light.' };
+  if (c.t === 'r') return { name: NAMES[c.k] + ' ring resonator',
+    does: `Lets ${NAMES[c.k]} out of the side with the extra stub; every other colour goes straight through. Tap to turn it.`,
+    real: 'A tiny loop that only resonates at one wavelength. Chips use rings to pick one data channel out of many sharing a waveguide.' };
+  return null;
+}
+const infoHTML = i => `<div class="pn">${i.name}</div><div class="pd">${i.does}</div><div class="pr">${i.real}</div>`;
+function placeTip(left, top) {                               // keep the tooltip on screen
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  tip.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, left)) + 'px';
+  tip.style.top = Math.max(8, Math.min(window.innerHeight - h - 8, top)) + 'px';
+}
+// info for a part in the toolbox, shown above it
+function showPartTip(T, el) {
+  inspect.at = null;
+  tip.innerHTML = infoHTML(partInfo(T));
+  tip.style.display = 'block';
+  const r = el.getBoundingClientRect();
+  placeTip(r.left + r.width / 2 - tip.offsetWidth / 2, r.top - tip.offsetHeight - 10);
+}
+function distToPoly(x, y, pts) {
+  let best = Infinity;
+  for (let i = 1; i < pts.length; i++) {
+    const [ax, ay] = pts[i - 1], [bx, by] = pts[i], dx = bx - ax, dy = by - ay;
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1)));
+    best = Math.min(best, Math.hypot(x - ax - t * dx, y - ay - t * dy));
+  }
+  return best;
+}
+// at = { cx, cy }: client coordinates of the pointer
+function showInspect(at) {
+  inspect.at = at;
+  const r = cv.getBoundingClientRect(), x = at.cx - r.left, y = at.cy - r.top;
+  let html = '';
+  const T = inspect.targets.find(t => Math.hypot(x - t.cx, y - t.cy) < t.r + S * .15);
+  if (T) {
+    const scale = Math.max(level(T.D.w), ...T.p) || 1;
+    html = `<div class="tt">this circle: has / needs</div>` + [0, 1, 2].map(k =>
+      `<div class="r"><span class="b" title="${NAMES[k]}"><b style="width:${T.p[k] / scale * 100}%;background:${PAL.col[k]}"></b>` +
+      (T.D.w[k] > 0 ? `<u style="width:${T.D.w[k] / scale * 100}%"></u>` : '') +
+      `</span><span class="v">${frac(T.p[k])} <s>/ ${frac(T.D.w[k])}</s></span></div>`).join('');
+  } else {
+    // the light nearest the pointer (on the board, only the light: the
+    // explanations of the parts are in the toolbox)
+    const gx = Math.floor((x - OX) / S), gy = Math.floor((y - OY) / S);
+    const inGrid = gx >= 0 && gy >= 0 && gx < COLS && gy < ROWS;
+    const part = inGrid && grid[gy][gx];
+    // over a part: the nearest light in its own cell; elsewhere: light within a quarter cell
+    let best = null, bd = part ? Infinity : S * .25;
+    for (const sg of inspect.segs) {
+      if (part && (sg.x !== gx || sg.y !== gy)) continue;
+      const d = distToPoly(x, y, sg.pts); if (d < bd) { bd = d; best = sg; }
+    }
+    if (best) html = `<div class="tt">${part && part.t !== 'w' ? 'light here' : 'in this waveguide'}</div>` + [0, 1, 2].map(k =>
+      `<div class="r"><span class="b" title="${NAMES[k]}"><b style="width:${best.p[k] * 100}%;background:${PAL.col[k]}"></b></span>` +
+      `<span class="v">${frac(best.p[k])}</span></div>`).join('');
+  }
+  if (!html) { tip.style.display = 'none'; return; }
+  tip.innerHTML = html;
+  tip.style.display = 'block';
+  placeTip(at.cx + 14, at.cy - tip.offsetHeight - 12);
+}
+function hideInspect() { inspect.at = null; tip.style.display = 'none'; }
 
 // ---------------------------------------------------------------------------
 // ui
@@ -468,9 +665,19 @@ function renderTools() {
     c.width = c.height = n * dpr; c.style.width = c.style.height = n + 'px';
     const g = c.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
     drawPiece(g, 0, 0, n, T, '#9a9a9a');
-    c.addEventListener('pointerdown', ev => { if (left(partKey(T)) > 0) startDrag(ev, { ...T }, null); });
+    c.addEventListener('pointerdown', ev => {
+      hideInspect();
+      if (ev.pointerType !== 'mouse') {                      // touch: long-press for info
+        press = { shown: false, sx: ev.clientX, sy: ev.clientY,
+                  timer: setTimeout(() => { if (!drag || !drag.moved) { drag = null; press.shown = true; showPartTip(T, c); } }, 450) };
+      }
+      if (left(partKey(T)) > 0) startDrag(ev, { ...T }, null);
+      else ev.preventDefault();
+    });
+    c.addEventListener('pointerenter', ev => { if (ev.pointerType === 'mouse' && !drag) showPartTip(T, c); });
+    c.addEventListener('pointerleave', ev => { if (ev.pointerType === 'mouse' && !drag) hideInspect(); });
   });
-  document.getElementById('clear').onclick = () => { grid = grid.map(r => r.map(() => null)); save(); draw(); };
+  document.getElementById('clear').onclick = () => { grid = grid.map(r => r.map(() => null)); save(); hideInspect(); draw(); };
   updateCounts();
 }
 function updateCounts() {
@@ -542,18 +749,32 @@ function showGhost(ev) {
   ghost.style.left = (ev.clientX - n / 2) + 'px'; ghost.style.top = (ev.clientY - n / 2) + 'px';
   ghost.style.display = 'block';
 }
-const NVAR = { w: WG.length, c: CP.length, m: MZ_PORTS.length, r: RING.length };
+const NVAR = { w: WG.length, c: CP.length, r: RING.length };   // rotations (tapping an MZI changes its setting instead)
 
+// touch: a long press opens the inspector instead of rotating or dragging
+let press = null;   // { timer, shown }
 cv.addEventListener('pointerdown', ev => {
   if (ev.button !== 0) return;
-  const at = cellAt(ev); if (!at || !grid[at[1]][at[0]]) return;
+  hideInspect();
+  if (ev.pointerType !== 'mouse') {
+    const at = { cx: ev.clientX, cy: ev.clientY };
+    press = { shown: false, sx: ev.clientX, sy: ev.clientY,
+              timer: setTimeout(() => { if (!drag || !drag.moved) { drag = null; press.shown = true; showInspect(at); } }, 450) };
+  }
+  const at = cellAt(ev); if (!at || !grid[at[1]][at[0]]) { if (ev.pointerType !== 'mouse') ev.preventDefault(); return; }
   startDrag(ev, grid[at[1]][at[0]], at);
 });
+cv.addEventListener('pointermove', ev => {                  // mouse: hover to inspect
+  if (ev.pointerType === 'mouse' && !drag) showInspect({ cx: ev.clientX, cy: ev.clientY });
+});
+cv.addEventListener('pointerleave', ev => { if (ev.pointerType === 'mouse') hideInspect(); });
 window.addEventListener('pointermove', ev => {
+  if (press && !press.shown && Math.hypot(ev.clientX - press.sx, ev.clientY - press.sy) >= 6) { clearTimeout(press.timer); press = null; }
   if (!drag) return;
   if (!drag.moved) {
     if (Math.hypot(ev.clientX - drag.sx, ev.clientY - drag.sy) < 6) return;
     drag.moved = true;
+    animStart = -1; hideInspect();
     if (drag.from) grid[drag.from[1]][drag.from[0]] = null;   // lift it off the board
   }
   drag.over = cellAt(ev);
@@ -561,7 +782,13 @@ window.addEventListener('pointermove', ev => {
   draw();
 });
 window.addEventListener('pointerup', () => {
+  if (press) {
+    clearTimeout(press.timer);
+    const shown = press.shown; press = null;
+    if (shown) { hideInspect(); return; }                    // the long press was for looking, not changing
+  }
   if (!drag) return;
+  let changed = drag.moved ? !!drag.over || !!drag.from : !!drag.from;
   if (!drag.moved) {
     if (drag.from && drag.c.t === 'm') drag.c.l = ((drag.c.l || 0) + 1) % MZ_LEVELS.length;   // tap = dimmer setting
     else if (drag.from) {                                                                      // tap = rotate
@@ -574,7 +801,8 @@ window.addEventListener('pointerup', () => {
     settle(grid, ...drag.over);
   }
   drag = null; ghost.style.display = 'none';
-  save(); draw();
+  save();
+  if (changed) flow(); else draw();                          // let the light run out again after a change
 });
 window.addEventListener('pointercancel', () => {
   if (drag && drag.moved && drag.from) grid[drag.from[1]][drag.from[0]] = drag.c;
@@ -583,12 +811,12 @@ window.addEventListener('pointercancel', () => {
 cv.addEventListener('contextmenu', ev => {
   ev.preventDefault();
   const at = cellAt(ev); if (!at) return;
-  grid[at[1]][at[0]] = null; save(); draw();
+  grid[at[1]][at[0]] = null; save(); hideInspect(); flow();
 });
 window.addEventListener('resize', draw);
 
 renderTools();
-draw();
+flow();
 </script>
 </body>
 </html>
