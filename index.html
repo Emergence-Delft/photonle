@@ -14,8 +14,8 @@
   *{box-sizing:border-box}
   html,body{margin:0;background:var(--bg);color:var(--text);
     font:14px/1.4 "Helvetica Neue",Helvetica,Arial,sans-serif}
-  main{max-width:620px;margin:0 auto;padding:54px 18px 28px;display:flex;flex-direction:column;align-items:center;gap:18px}
-  canvas{width:100%;display:block;touch-action:none;user-select:none}
+  main{max-width:980px;margin:0 auto;padding:54px 18px 28px;display:flex;flex-direction:column;align-items:center;gap:18px}
+  canvas{display:block;touch-action:none;user-select:none}
   .part{width:44px;height:44px;cursor:grab;touch-action:none;border-radius:0}
   .part:hover{background:#111}
   .slot{display:flex;flex-direction:column;align-items:center;gap:2px}
@@ -32,6 +32,9 @@
   .tool{background:none;border:1px solid transparent;border-radius:0;padding:6px 10px;color:var(--text);
     font:inherit;cursor:pointer;display:flex;align-items:center;gap:6px}
   .tool:hover{border-color:var(--faint)}
+  .tool.off{opacity:.3;cursor:default}
+  .tool.off:hover{border-color:transparent}
+  .tool.warn{border-color:var(--text)}
   /* light inspector: what's in a waveguide, or what a circle has vs needs */
   #tip{position:fixed;display:none;pointer-events:none;z-index:6;background:#0b0b0b;border:1px solid #2a2a2a;
     padding:8px 10px;font-size:12px;min-width:170px}
@@ -260,14 +263,30 @@ const cv = document.getElementById('c'), ctx = cv.getContext('2d');
 let S = 60, OX = 0, OY = 0;             // cell size and grid origin (css px)
 const MARGIN_L = 1.3, MARGIN_R = 1.5;
 
+// The board fits the screen: as big as both the width and the height allow.
+// On a tall screen (a phone held upright) it's drawn on its side: the laser at
+// the top, light flowing down, the circles along the bottom. Only the drawing
+// turns; the board itself (and every level) stays the same. "Board" coordinates
+// below are the board's own, as if it were horizontal; on a tall screen the
+// canvas swaps x and y.
+let VERT = false;
+const RESERVE_H = 250;                    // room for the menus, title, "next" and the toolbox
+// canvas-local CSS pixels -> board pixels
+const toBoard = (cx, cy) => VERT ? [cy, cx] : [cx, cy];
+// a context that draws board coordinates, at the device's pixel ratio
+const boardTransform = (g, dpr) => VERT ? g.setTransform(0, dpr, dpr, 0, 0, 0) : g.setTransform(dpr, 0, 0, dpr, 0, 0);
 function layout() {
-  const w = cv.clientWidth;
-  S = w / (COLS + MARGIN_L + MARGIN_R);
-  const h = S * (ROWS + .4);
-  cv.style.height = h + 'px';
+  VERT = window.innerHeight > window.innerWidth * 1.1;
+  const main = document.querySelector('main'), cs = getComputedStyle(main);
+  const availW = main.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  const availH = Math.max(260, window.innerHeight - RESERVE_H);
+  const bw = COLS + MARGIN_L + MARGIN_R, bh = ROWS + .4;  // board size in cells
+  S = VERT ? Math.min(availW / bh, availH / bw) : Math.min(availW / bw, availH / bh);
+  const W = S * bw, H = S * bh, cw = VERT ? H : W, ch = VERT ? W : H;
+  cv.style.width = cw + 'px'; cv.style.height = ch + 'px';
   const dpr = window.devicePixelRatio || 1;
-  cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  cv.width = Math.round(cw * dpr); cv.height = Math.round(ch * dpr);
+  boardTransform(ctx, dpr);
   OX = S * MARGIN_L; OY = S * .2;
 }
 const P = (x, y, u) => [OX + (x + u[0]) * S, OY + (y + u[1]) * S];
@@ -478,7 +497,7 @@ function draw() {
       ctx.font = `${Math.max(10, Math.round(S * .15))}px "Helvetica Neue", Helvetica, Arial, sans-serif`;
       ctx.textAlign = 'center'; ctx.textBaseline = 'top';
       ctx.fillStyle = ok ? col : PAL.dim;
-      ctx.fillText(msg, dx, dy + r + S * .13);
+      boardText(msg, VERT ? dx + r + S * .13 : dx, VERT ? dy : dy + r + S * .13);
     }
     inspect.targets.push({ cx: dx, cy: dy, r, D, p });
   });
@@ -529,6 +548,13 @@ nextBtn.onclick = () => {
   else try { localStorage.setItem('photonle:introDone', '1'); } catch (e) {}
   location.href = u.toString();
 };
+
+// text at a board point, always upright on screen (centred, hanging below it)
+function boardText(msg, bx, by) {
+  if (!VERT) { ctx.fillText(msg, bx, by); return; }
+  const dpr = window.devicePixelRatio || 1;
+  ctx.save(); ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.fillText(msg, by, bx); ctx.restore();
+}
 
 // ---- flowing light ----
 // after each change the light runs out from the laser, so you can see where it
@@ -621,7 +647,7 @@ function distToPoly(x, y, pts) {
 // at = { cx, cy }: client coordinates of the pointer
 function showInspect(at) {
   inspect.at = at;
-  const r = cv.getBoundingClientRect(), x = at.cx - r.left, y = at.cy - r.top;
+  const r = cv.getBoundingClientRect(), [x, y] = toBoard(at.cx - r.left, at.cy - r.top);
   let html = '';
   const T = inspect.targets.find(t => Math.hypot(x - t.cx, y - t.cy) < t.r + S * .15);
   if (T) {
@@ -666,14 +692,14 @@ const left = key => (PUZZLE.parts[key] || 0) - grid.flat().filter(c => c && part
 function renderTools() {
   const el = document.getElementById('tools');
   el.innerHTML = TOOLS.map((_, i) => `<div class="slot"><canvas class="part" data-i="${i}"></canvas><span class="n" data-n="${i}"></span></div>`).join('') +
-    `<button class="tool" id="clear">clear</button>`;
+    `<button class="tool" id="undo" title="undo (Ctrl+Z)">undo</button><button class="tool" id="clear">clear</button>`;
   el.querySelectorAll('.part').forEach(c => {
     const T = TOOLS[+c.dataset.i], n = 44, dpr = window.devicePixelRatio || 1;
     c.width = c.height = n * dpr; c.style.width = c.style.height = n + 'px';
-    const g = c.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const g = c.getContext('2d'); boardTransform(g, dpr);
     drawPiece(g, 0, 0, n, T, '#9a9a9a');
     c.addEventListener('pointerdown', ev => {
-      hideInspect();
+      hideInspect(); remember();
       if (ev.pointerType !== 'mouse') {                      // touch: long-press for info
         press = { shown: false, sx: ev.clientX, sy: ev.clientY,
                   timer: setTimeout(() => { if (!drag || !drag.moved) { drag = null; press.shown = true; showPartTip(T, c); } }, 450) };
@@ -684,9 +710,51 @@ function renderTools() {
     c.addEventListener('pointerenter', ev => { if (ev.pointerType === 'mouse' && !drag) showPartTip(T, c); });
     c.addEventListener('pointerleave', ev => { if (ev.pointerType === 'mouse' && !drag) hideInspect(); });
   });
-  document.getElementById('clear').onclick = () => { grid = grid.map(r => r.map(() => null)); save(); hideInspect(); draw(); };
+  document.getElementById('undo').onclick = undo;
+  // clear asks first: the first click turns the button into "clear all?", a second one clears
+  const clr = document.getElementById('clear');
+  let armed = null;
+  const disarm = () => { clearTimeout(armed); armed = null; clr.textContent = 'clear'; clr.classList.remove('warn'); };
+  clr.onclick = () => {
+    if (!grid.flat().some(Boolean)) return;                  // nothing to clear
+    if (!armed) { clr.textContent = 'clear all?'; clr.classList.add('warn'); armed = setTimeout(disarm, 3000); return; }
+    disarm();
+    remember(); grid = grid.map(r => r.map(() => null)); recordChange();
+    save(); hideInspect(); draw();
+  };
   updateCounts();
+  updateUndo();
 }
+
+// ---- undo ----
+// each finished action (a drop, a move, a tap, a drawn line, a removal, a clear)
+// can be taken back. The board is remembered when an action starts; if it's
+// different when the action ends, the remembered board goes on the undo list.
+const undoStack = [];
+const HISTORY_MAX = 200;
+let before = null;
+function remember() { before = JSON.stringify(grid); }
+function recordChange() {
+  if (before === null) return;
+  if (JSON.stringify(grid) !== before) {
+    undoStack.push(before);
+    if (undoStack.length > HISTORY_MAX) undoStack.shift();
+  }
+  before = null;
+  updateUndo();
+}
+function undo() {
+  if (!undoStack.length || drag || pen) return;
+  grid = JSON.parse(undoStack.pop());
+  save(); hideInspect(); updateUndo(); flow();
+}
+function updateUndo() {
+  const b = document.getElementById('undo');
+  if (b) b.classList.toggle('off', !undoStack.length);
+}
+window.addEventListener('keydown', ev => {
+  if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && ev.key.toLowerCase() === 'z') { ev.preventDefault(); undo(); }
+});
 function updateCounts() {
   document.querySelectorAll('#tools .slot').forEach((el, i) => {
     const n = left(partKey(TOOLS[i]));
@@ -704,8 +772,8 @@ ghost.style.cssText = 'position:fixed;pointer-events:none;display:none;z-index:5
 document.body.appendChild(ghost);
 
 function cellAt(ev) {
-  const r = cv.getBoundingClientRect();
-  const x = Math.floor((ev.clientX - r.left - OX) / S), y = Math.floor((ev.clientY - r.top - OY) / S);
+  const r = cv.getBoundingClientRect(), [bx, by] = toBoard(ev.clientX - r.left, ev.clientY - r.top);
+  const x = Math.floor((bx - OX) / S), y = Math.floor((by - OY) / S);
   return x >= 0 && y >= 0 && x < COLS && y < ROWS ? [x, y] : null;
 }
 // the board as it would look if the dragged part were dropped right now
@@ -752,6 +820,7 @@ function showGhost(ev) {
   if (ghost.width !== Math.round(n * dpr)) { ghost.width = ghost.height = Math.round(n * dpr); ghost.style.width = ghost.style.height = n + 'px'; }
   const g = ghost.getContext('2d');
   g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, n, n);
+  boardTransform(g, dpr);
   drawPiece(g, 0, 0, n, drag.c, '#9a9a9a');
   ghost.style.left = (ev.clientX - n / 2) + 'px'; ghost.style.top = (ev.clientY - n / 2) + 'px';
   ghost.style.display = 'block';
@@ -814,14 +883,17 @@ function penAdded() {
 // final: on release, go into whatever cell the pointer is in, however far in
 function penTrack(cx, cy, final) {
   const r = cv.getBoundingClientRect();
-  pen.cx = cx; pen.cy = cy; pen.px = cx - r.left; pen.py = cy - r.top;
+  pen.cx = cx; pen.cy = cy; [pen.px, pen.py] = toBoard(cx - r.left, cy - r.top);
   const gx = (pen.px - OX) / S, gy = (pen.py - OY) / S;
   for (let guard = 0; guard < 2 * (COLS + ROWS); guard++) {
     const P_ = pen.path, [lx, ly] = P_[P_.length - 1];
     const past = [gx - (lx + 1), gy - (ly + 1), lx - gx, ly - gy];         // how far past each edge: E S W N
     const head = P_.length > 1 ? sideTo(P_[P_.length - 2], P_[P_.length - 1]) : pen.into >= 0 ? opp(pen.into) : -1;
     const need = sd => final ? 1e-6 : head < 0 || sd === head || sd === opp(head) ? EDGE : TURN;
-    const sides = [0, 1, 2, 3].filter(sd => past[sd] >= need(sd));
+    // going back over the line only counts when the pointer is really in the previous cell
+    const prev = P_[P_.length - 2];
+    const inPrev = sd => !prev || (sd % 2 === 0 ? Math.abs(gy - (prev[1] + .5)) < .5 : Math.abs(gx - (prev[0] + .5)) < .5);
+    const sides = [0, 1, 2, 3].filter(sd => past[sd] >= need(sd) - 1e-6 && (sd !== opp(head) || inPrev(sd)));
     if (!sides.length) break;
     sides.sort((a, b) => (b === head) - (a === head) || past[b] - past[a]);
     if (!pen.moved) {                                                        // leaving the first cell: it becomes a line
@@ -849,7 +921,7 @@ function penEnd() {
 let press = null;   // { timer, shown }
 cv.addEventListener('pointerdown', ev => {
   if (ev.button !== 0) return;
-  hideInspect();
+  hideInspect(); remember();
   if (ev.pointerType !== 'mouse') {
     const at = { cx: ev.clientX, cy: ev.clientY };
     press = { shown: false, sx: ev.clientX, sy: ev.clientY,
@@ -864,7 +936,8 @@ cv.addEventListener('pointerdown', ev => {
   if (at) { penStart(at[0], at[1], -1, ev); return; }                            // an empty cell: draw from here
   // the laser: draw out of it, along its row
   const r = cv.getBoundingClientRect(), [lx, ly] = P(-1, LASER_ROW, [.5, .5]);
-  if (Math.abs(ev.clientX - r.left - lx) < S * .6 && Math.abs(ev.clientY - r.top - ly) < S * .5 && !grid[LASER_ROW][0])
+  const [bx, by] = toBoard(ev.clientX - r.left, ev.clientY - r.top);
+  if (Math.abs(bx - lx) < S * .6 && Math.abs(by - ly) < S * .5 && !grid[LASER_ROW][0])
     penStart(0, LASER_ROW, 2, ev);
 });
 cv.addEventListener('pointermove', ev => {                  // mouse: hover to inspect
@@ -894,10 +967,10 @@ window.addEventListener('pointerup', () => {
   if (press) {
     clearTimeout(press.timer);
     const shown = press.shown; press = null;
-    if (shown) { hideInspect(); pen = null; return; }        // the long press was for looking, not changing
+    if (shown) { hideInspect(); pen = null; before = null; return; }   // the long press was for looking, not changing
   }
-  if (pen) { penEnd(); return; }
-  if (!drag) return;
+  if (pen) { penEnd(); recordChange(); return; }
+  if (!drag) { before = null; return; }
   let changed = drag.moved ? !!drag.over || !!drag.from : !!drag.from;
   if (!drag.moved) {
     if (drag.from && drag.c.t === 'm') drag.c.l = ((drag.c.l || 0) + 1) % MZ_LEVELS.length;   // tap = dimmer setting
@@ -911,21 +984,23 @@ window.addEventListener('pointerup', () => {
     settle(grid, ...drag.over);
   }
   drag = null; ghost.style.display = 'none';
-  save();
+  save(); recordChange();
   if (changed) flow(); else draw();                          // let the light run out again after a change
 });
 window.addEventListener('pointercancel', () => {
   if (pen) { penEnd(); }
   if (drag && drag.moved && drag.from) grid[drag.from[1]][drag.from[0]] = drag.c;
-  drag = null; ghost.style.display = 'none'; draw();
+  drag = null; ghost.style.display = 'none'; recordChange(); draw();
 });
 cv.addEventListener('contextmenu', ev => {
   ev.preventDefault();
-  const at = cellAt(ev); if (!at) return;
-  grid[at[1]][at[0]] = null; save(); hideInspect(); flow();
+  const at = cellAt(ev); if (!at || !grid[at[1]][at[0]]) return;
+  remember(); grid[at[1]][at[0]] = null; recordChange(); save(); hideInspect(); flow();
 });
-window.addEventListener('resize', draw);
+let toolsVert = null;
+window.addEventListener('resize', () => { draw(); if (VERT !== toolsVert) { toolsVert = VERT; renderTools(); } });
 
+layout(); toolsVert = VERT;
 renderTools();
 flow();
 </script>
